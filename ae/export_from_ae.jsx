@@ -1,15 +1,14 @@
 // ============================================================
 // export_from_ae.jsx
-// 只导出 AE 里实际存在的关键帧（不做补全插值），
-// 然后用这些关键帧的值，替换原始CSV里对应行的对应列，
-// 其余没有调整过的帧，保持原始CSV的数值不变。
+// 纯从 AE 导出 Slider 关键帧数据，输出固定帧数的 CSV。
+// AE 里缺少关键帧的帧位（如 3061-3063 中间缺一帧）用线性插值补齐。
 // ============================================================
 
 (function () {
 
     // ---------- 可调参数 ----------
-    var ORIGINAL_CSV_PATH = "/Users/hhh/Documents/homework/works/valueInAI/pr/tang_drive.csv";  // 原始完整表格路径
-    var OUTPUT_CSV_PATH    = "/Users/hhh/Documents/homework/works/valueInAI/ae/tang_drive_merged.csv"; // 合并后输出到这里
+    var OUTPUT_CSV_PATH = "/Users/hhh/Documents/homework/works/valueInAI/ae/tang_drive_merged.csv";
+    var REFERENCE_CSV_PATH = "/Users/hhh/Documents/homework/works/valueInAI/pr/tang_drive.csv"; // 仅用于确定总帧数
     var FPS = 25;
     var FEATURE_NAME = "drive"; // 必须和导入时填的一致
     var NULL_LAYER_NAME = "DataCurve_" + FEATURE_NAME;
@@ -47,63 +46,106 @@
     }
 
     // 1. 读出 AE 里实际存在的关键帧：frame -> value
-    var editedFrames = {}; // key: frame序号(整数), value: 数值
+    var keyframeValues = {};
     for (var k = 1; k <= numKeys; k++) {
         var t = slider.keyTime(k);
         var v = slider.keyValue(k);
         var frameNum = Math.round(t * FPS);
-        editedFrames[frameNum] = v;
+        keyframeValues[frameNum] = v;
     }
 
-    // 2. 读取原始CSV
-    var inFile = new File(ORIGINAL_CSV_PATH);
-    if (!inFile.exists) {
-        alert("找不到原始表格：" + ORIGINAL_CSV_PATH);
-        return;
-    }
-    inFile.open("r");
-    var lines = [];
-    while (!inFile.eof) {
-        var line = inFile.readln();
-        if (line !== "") lines.push(line);
-    }
-    inFile.close();
-
-    var header = lines[0].split(",");
-    var colIndex = {};
-    for (var c = 0; c < header.length; c++) colIndex[header[c].replace(/\r/g, "")] = c;
-
-    if (colIndex[FEATURE_NAME] === undefined) {
-        alert("原始CSV里没有找到 " + FEATURE_NAME + " 这一列。");
-        return;
-    }
-    var featureCol = colIndex[FEATURE_NAME];
-
-    // 3. 逐行替换：命中AE关键帧的行替换数值，其余保留原值
-    var replacedCount = 0;
-    var outLines = [lines[0]]; // 表头原样保留
-
-    for (var r = 1; r < lines.length; r++) {
-        var rowIndex = r - 1; // 数据行号，从0开始，对应 frame
-        var cells = lines[r].split(",");
-
-        if (editedFrames.hasOwnProperty(rowIndex)) {
-            cells[featureCol] = editedFrames[rowIndex].toFixed(5);
-            replacedCount++;
+    // 2. 确定总帧数（frame 0 .. totalFrames-1）
+    var totalFrames = 0;
+    var refFile = new File(REFERENCE_CSV_PATH);
+    if (refFile.exists) {
+        refFile.open("r");
+        var refLineCount = 0;
+        while (!refFile.eof) {
+            var refLine = refFile.readln();
+            if (refLine !== "") refLineCount++;
         }
-        outLines.push(cells.join(","));
+        refFile.close();
+        totalFrames = refLineCount - 1; // 减去表头
+    }
+    if (totalFrames <= 0) {
+        totalFrames = Math.round(comp.duration * FPS) + 1;
     }
 
-    // 4. 写出合并后的文件
+    // 3. 排序已知关键帧帧号
+    var sortedKeyframeFrames = [];
+    for (var frameKey in keyframeValues) {
+        if (keyframeValues.hasOwnProperty(frameKey)) {
+            sortedKeyframeFrames.push(parseInt(frameKey, 10));
+        }
+    }
+    sortedKeyframeFrames.sort(function (a, b) { return a - b; });
+
+    if (sortedKeyframeFrames.length === 0) {
+        alert("未能从 AE 解析出任何有效关键帧。");
+        return;
+    }
+
+    // 4. 线性插值：缺关键帧的帧位在相邻关键帧之间补值
+    function valueAtFrame(frame) {
+        if (keyframeValues.hasOwnProperty(frame)) {
+            return keyframeValues[frame];
+        }
+
+        var prevFrame = null;
+        var nextFrame = null;
+        for (var i = 0; i < sortedKeyframeFrames.length; i++) {
+            var kf = sortedKeyframeFrames[i];
+            if (kf < frame) {
+                prevFrame = kf;
+            } else if (kf > frame && nextFrame === null) {
+                nextFrame = kf;
+                break;
+            }
+        }
+
+        if (prevFrame === null) {
+            return keyframeValues[sortedKeyframeFrames[0]];
+        }
+        if (nextFrame === null) {
+            return keyframeValues[sortedKeyframeFrames[sortedKeyframeFrames.length - 1]];
+        }
+
+        var v0 = keyframeValues[prevFrame];
+        var v1 = keyframeValues[nextFrame];
+        var alpha = (frame - prevFrame) / (nextFrame - prevFrame);
+        return v0 + alpha * (v1 - v0);
+    }
+
+    var outLines = ["frame,time," + FEATURE_NAME];
+    var directCount = 0;
+    var interpolatedCount = 0;
+
+    for (var f = 0; f < totalFrames; f++) {
+        var timeSec = (f / FPS).toFixed(4);
+        var value;
+        if (keyframeValues.hasOwnProperty(f)) {
+            value = keyframeValues[f];
+            directCount++;
+        } else {
+            value = valueAtFrame(f);
+            interpolatedCount++;
+        }
+        outLines.push(f + "," + timeSec + "," + value.toFixed(5));
+    }
+
+    // 5. 写出纯 AE 导出文件
     var outFile = new File(OUTPUT_CSV_PATH);
     outFile.open("w");
     outFile.write(outLines.join("\n"));
     outFile.close();
 
+    var missingKeyframeCount = totalFrames - sortedKeyframeFrames.length;
     alert("导出完成！\n" +
-          "AE里共有 " + numKeys + " 个关键帧，\n" +
-          "实际替换了原表格中 " + replacedCount + " 行的 " + FEATURE_NAME + " 数值，\n" +
-          "其余行保留原始数据不变。\n\n" +
-          "合并后文件已保存到：" + OUTPUT_CSV_PATH);
+          "总帧数：" + totalFrames + "（frame 0 ~ " + (totalFrames - 1) + "）\n" +
+          "AE 关键帧：" + sortedKeyframeFrames.length + " 个\n" +
+          "直接取值：" + directCount + " 帧\n" +
+          "插值补齐：" + interpolatedCount + " 帧\n" +
+          "（相对总帧数缺少 " + missingKeyframeCount + " 个关键帧位，已用线性插值补全）\n\n" +
+          "文件已保存到：" + OUTPUT_CSV_PATH);
 
 })();
