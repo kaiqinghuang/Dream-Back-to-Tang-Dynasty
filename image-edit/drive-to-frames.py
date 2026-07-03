@@ -1,12 +1,11 @@
 """
-drive-to-frames.py —— 用 tang_drive_merged.csv 的 drive 数据驱动 treeline 高度, 逐帧出图。
+drive-to-frames.py —— 用 tang_drive_merged.csv 的 drive 数据驱动一张参考图的 treeline 高度, 逐帧出图。
 
-按文件夹内图片文件名排序, 从上到下依次处理: 第 1 张图 → 第 1 条 drive, 第 2 张 → 第 2 条, ...
 直接运行即可:  python3 drive-to-frames.py
-要改什么(输入文件夹 / 输出路径 / CSV 起始帧)直接改下面【手动配置区】。
+要改什么(参考图 / 帧范围 / 树线阈值)直接改下面【手动配置区】。
 
 映射:  目标 treeline 高度% = drive(0~1) × 100   (距底部)
-天空背景: 每张参考图各自检测树线, 其"天空拉满"状态作为该帧固定背景(不随 drive 变化)。
+天空背景: 参考图"天空拉满"状态固定为所有帧的统一背景(不随帧变化, 不闪不飘)。
 每帧只把山林贴到这个固定天空上, 在 treeline 处相接:
   treeline 往上(目标 >= 源高度, 山丘变高) → 山林带 resize 拉升后贴上
   treeline 往下(目标 <  源高度, 山丘变矮) → 山林带原生比例平移后贴上(超出底部裁掉)
@@ -18,11 +17,12 @@ import numpy as np
 from PIL import Image
 
 # ==================== 手动配置区(改这里) ====================
-IMAGE_DIR   = "/Users/hhh/Desktop/output"   # 输入: 按文件名排序后依次逐帧处理
-OUT_DIR     = "/Users/hhh/Desktop/xiu"  # 输出目录
-DRIVE_CSV   = "/Users/hhh/Documents/homework/works/valueInAI/ae/tang_drive_merged.csv"  # drive 数据 csv
-START_FRAME = 0          # 文件夹里第 1 张图对应 csv 的第几帧 (frame 列); 第 2 张 = START_FRAME+1, ...
-DATA_COLUMN = "drive"    # 用哪一列驱动 treeline
+IMAGE_PATH  = "/Users/hhh/Documents/homework/works/valueInAI/photo/window2.jpg"   # 参考图路径; 可填绝对路径
+START_FRAME = 0                       # 起始帧 (含)
+END_FRAME   = 3000                      # 结尾帧 (含)
+DRIVE_CSV   = "/Users/hhh/Documents/homework/works/valueInAI/ae/tang_drive_merged.csv"
+DATA_COLUMN = "drive"                    # 用哪一列驱动 treeline
+OUT_DIR     = "/Users/hhh/Documents/homework/works/valueInAI/image-edit/output"                   # 输出目录
 
 # --- 天空 / 山林树线检测阈值 ---
 # 算法: 每行平均亮度 lum; 从上往下找首个 lum < threshold 的行作为树线 crest
@@ -35,20 +35,11 @@ TREELINE_THRESHOLD_BLEND = 0.5   # 树线阈值混合比(0~1): 0=纯天空亮度
 
 TREELINE_MARGIN = 50     # 裁切线在检测树线之上抬高的像素: 把树梢毛刺并入山林(调大=保留更多毛刺)
 FEATHER         = 100    # 山林带顶部羽化高度(px): 顶边淡入天空, 软化接缝(调大=过渡更柔)
-IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp")
 # ===========================================================
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 def resolve(p):
     return p if os.path.isabs(p) else os.path.join(HERE, p)
-
-
-def list_images(image_dir):
-    paths = []
-    for name in sorted(os.listdir(image_dir)):
-        if name.lower().endswith(IMAGE_EXTS):
-            paths.append(os.path.join(image_dir, name))
-    return paths
 
 
 def detect_crest(arr):
@@ -67,7 +58,7 @@ def target_row(H, pct):
 
 
 def full_sky_background(img, cut):
-    """天空拉满状态: 纯天空带 [0:cut] 拉升到整屏, 作为该帧固定背景。"""
+    """天空拉满状态: 纯天空带 [0:cut] 拉升到整屏, 作为所有帧固定背景。"""
     W, H = img.width, img.height
     return img.crop((0, 0, W, cut)).resize((W, H), Image.LANCZOS)
 
@@ -80,17 +71,6 @@ def feather_mask(size, feather):
     if n > 0:
         alpha[:n] = np.linspace(0, 255, n, dtype=np.uint8)[:, None]
     return Image.fromarray(alpha, "L")
-
-
-def prepare_image(image_path):
-    """加载参考图并预计算树线、裁切线与固定天空背景。"""
-    img = Image.open(image_path).convert("RGB")
-    arr = np.asarray(img).astype(int)
-    crest = detect_crest(arr)
-    cut = max(0, crest - TREELINE_MARGIN)
-    src_pct = (img.height - crest) / img.height * 100
-    background = full_sky_background(img, cut)
-    return img, crest, cut, src_pct, background
 
 
 def render_frame(img, crest, cut, src_pct, pct, background):
@@ -111,43 +91,39 @@ def render_frame(img, crest, cut, src_pct, pct, background):
 
 
 def main():
-    image_dir = resolve(IMAGE_DIR)
+    image_path = resolve(IMAGE_PATH)
     csv_path = resolve(DRIVE_CSV)
     out_dir = resolve(OUT_DIR)
 
-    image_paths = list_images(image_dir)
-    if not image_paths:
-        raise SystemExit(f"输入文件夹为空: {image_dir}")
+    img = Image.open(image_path).convert("RGB")
+    arr = np.asarray(img).astype(int)
+    crest = detect_crest(arr)
+    cut = max(0, crest - TREELINE_MARGIN)
+    src_pct = (img.height - crest) / img.height * 100
+    background = full_sky_background(img, cut)
+
+    os.makedirs(out_dir, exist_ok=True)
+    print(f"参考图 {os.path.basename(image_path)} {img.width}x{img.height}  "
+          f"树线第{crest}行(裁切线第{cut}行) → 源高度 {src_pct:.0f}%  (天空背景已固定)")
+    print(f"数据 {csv_path}  列 {DATA_COLUMN}")
+    print(f"帧范围 {START_FRAME}~{END_FRAME}  →  {out_dir}")
 
     with open(csv_path) as f:
         all_rows = list(csv.DictReader(f))
-    drive_by_frame = {int(r["frame"]): float(r[DATA_COLUMN]) for r in all_rows}
+    rows = all_rows[START_FRAME:END_FRAME + 1]
 
-    os.makedirs(out_dir, exist_ok=True)
-    print(f"输入 {image_dir}  共 {len(image_paths)} 张 (按文件名排序)")
-    print(f"数据 {csv_path}  列 {DATA_COLUMN}  起始帧 {START_FRAME}")
-    print(f"输出 {out_dir}")
-
-    print(f"{'序号':>4} {'帧':>5} {DATA_COLUMN:>7} {'目标%':>6}  {'方向/算法':<16} 参考图  文件")
-    processed = 0
-    for idx, image_path in enumerate(image_paths):
-        frame = START_FRAME + idx
-        if frame not in drive_by_frame:
-            print(f"跳过: 第 {idx + 1} 张图 → frame {frame} 在 csv 中不存在")
-            continue
-
-        d = drive_by_frame[frame]
+    print(f"{'帧':>5} {DATA_COLUMN:>7} {'目标%':>6}  {'方向/算法':<16} 文件")
+    for r in rows:
+        i = int(r["frame"])
+        d = float(r[DATA_COLUMN])
         pct = d * 100
-        img, crest, cut, src_pct, background = prepare_image(image_path)
-
         how = "↑ 拉升" if pct >= src_pct else "↓ 平移"
         out = render_frame(img, crest, cut, src_pct, pct, background)
-        path = os.path.join(out_dir, f"{DATA_COLUMN}-frame-{frame:04d}.png")
+        path = os.path.join(out_dir, f"{DATA_COLUMN}-frame-{i:04d}.png")
         out.save(path)
-        processed += 1
-        print(f"{idx + 1:>4} {frame:>5} {d:>7.3f} {pct:>5.1f}%  {how:<16} {os.path.basename(image_path):<28} {os.path.basename(path)}")
+        print(f"{i:>5} {d:>7.3f} {pct:>5.1f}%  {how:<16} {os.path.basename(path)}")
 
-    print(f"完成: 输出 {processed} 帧 → {out_dir}")
+    print(f"完成: 共 {len(rows)} 帧")
 
 
 if __name__ == "__main__":
