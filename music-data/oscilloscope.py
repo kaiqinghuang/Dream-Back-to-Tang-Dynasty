@@ -1,15 +1,17 @@
 """
-oscilloscope.py —— 传统 YT 示波器视频：每帧显示 WINDOW_MS 毫秒原始波形，25fps 与 tang.wav 对齐。
+oscilloscope.py —— 传统 YT 示波器，25fps 与 tang.wav 对齐。
 
-可选融入 tang_drive_merged.csv 里手调的 drive：
-  none      纯传统示波器（drive 不参与）
-  gain      drive 控制垂直振幅倍率（推荐：手调高潮更炸、安静更收）
-  thickness drive 同时影响线粗（振幅仍用 gain 逻辑）
+输出带 Alpha 透明通道：
+  png        每帧一张 PNG（推荐，直接进 AE / PR 合成）
+  mov_alpha  ProRes 4444 透明视频（单文件）
 
-直接运行:  python3 oscilloscope.py
-改下面【配置区】；先小范围 START/END_FRAME 试效果再跑全片。
+填充规则：
+  波线上方 (200,231,245)，向上透明度渐减，到顶全透明
+  波线下方 (170,201,185)，向下透明度渐减，到底全透明
+  波线本身不透明
+
 依赖: pip install numpy pillow soundfile
-      系统 ffmpeg
+      png 模式无需 ffmpeg；mov_alpha 需要 ffmpeg
 """
 import csv
 import os
@@ -27,34 +29,38 @@ DRIVE_COL  = "drive"
 FPS        = 25
 WIDTH      = 1072
 HEIGHT     = 1920
-SR         = 48000          # 分析采样率（与 tang.wav 192k 无关，重采样即可）
+SR         = 48000
 
-# 示波器外观（参考 window2 天空 / 山林配色）
-SKY_COLOR    = (200, 231, 245)   # 波线上方背景
-FILL_TOP     = (170, 201, 185)   # 波线处 / 填充起始色
-FILL_BOTTOM  = (200, 231, 245)       # 画面最底部纯红
-LINE_COLOR   = (170, 201, 185)   # 波线描边
-LINE_PX      = 3                 # 线粗
-GRADIENT_BOTTOM_FRAC = 0.34      # 仅画面最底此比例高度做绿→红渐变，其余下方保持 FILL_TOP
+# 示波器外观
+SKY_COLOR    = (200, 231, 245)   # 波线上方
+FILL_COLOR   = (170, 201, 185)   # 波线下方
+LINE_COLOR   = (170, 201, 185)   # 波线（不透明）
+LINE_PX      = 3
 
-# 波形占屏幕高度比例（波峰相对基线能跳多高）
-VTRACE     = 0.8
-WAVE_BASELINE = 0.386          # 初始/静音波线高度(0=顶 0.5=中 1=底)
+# 透明渐隐（波线处 alpha=1，顶/底 alpha=0）— 上方 / 下方分开调
+# FADE_EDGE_FRAC_*: 该侧总高度里，从顶/底边向内参与渐变的比例
+# FADE_GAMMA_*: 渐变曲线幂次，>1 半透区往波线收拢
+FADE_EDGE_FRAC_UP   = 0.25   # 波线上方（天空）
+FADE_GAMMA_UP       = 2
+FADE_EDGE_FRAC_DOWN = 0.08   # 波线下方（山林）
+FADE_GAMMA_DOWN     = 8
 
-# 横轴时间窗口（毫秒）：控制线左右有多"密"
-#   40  = 默认，一帧时长(1/25s)，最密
-#   80~200 = 更疏，同样屏宽显示更长音频，锯齿/周期更少
-#   500~1000 = 很疏，偏慢扫示波器
+VTRACE        = 0.8
+WAVE_BASELINE = 0.38            # 静音波线高度(0=顶 1=底)
+
 WINDOW_MS  = 7
 
-# drive 融合
-DRIVE_MODE = "gain"         # none | gain | thickness
-DRIVE_FLOOR = 0.02          # drive=0 时仍保留的最低振幅比例
-DRIVE_LINE_BOOST = 4        # thickness 模式：线粗 += drive * 此值
+DRIVE_MODE       = "gain"
+DRIVE_FLOOR      = 0.02
+DRIVE_LINE_BOOST = 4
+
+# 输出：png = 逐帧 PNG 目录；mov_alpha = 透明 ProRes MOV
+OUTPUT       = "png"
+OUT_DIR      = None              # png 模式目录；None → oscilloscope_png/
+OUT          = None              # mov_alpha 文件；None → tang_oscilloscope_alpha.mov
 
 START_FRAME = 0
-END_FRAME   = None          # None = 到 CSV / 音频较短者
-OUT         = None          # None → tang_oscilloscope_<mode>.mp4
+END_FRAME   = 200
 # ===============================================
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -85,8 +91,19 @@ def resample_chunk(chunk, width):
     return np.interp(xi, np.arange(len(chunk)), chunk)
 
 
+def fade_alpha(progress, edge_frac, gamma):
+    """progress: 0=顶/底边(全透明) → 1=波线(不透明)"""
+    progress = np.clip(progress, 0.0, 1.0)
+    fade_start = max(1.0 - edge_frac, 0.0)
+    if fade_start < 1e-9:
+        return progress ** gamma
+    outer = progress <= fade_start
+    u = np.clip(progress / fade_start, 0.0, 1.0)
+    return np.where(outer, u ** gamma, 1.0)
+
+
 def draw_frame(wave, drive_v, width, height, vtrace, line_px, mode, floor, line_boost):
-    """wave: 原始振幅; drive_v: 0~1"""
+    """返回 RGBA uint8 (H, W, 4)"""
     if mode == "none":
         scale = 1.0
         thick = line_px
@@ -103,34 +120,33 @@ def draw_frame(wave, drive_v, width, height, vtrace, line_px, mode, floor, line_
     norm = wave / peak
     baseline_y = height * WAVE_BASELINE
     amp = height * vtrace * 0.5 * scale
-
     ys = np.clip(baseline_y - norm * amp, 0, height - 1).astype(np.float64)
 
-    # 波线上方 = 天空色；波线下方大部分 = FILL_TOP，仅最底 GRADIENT_BOTTOM_FRAC 渐变为红
     y_grid = np.arange(height, dtype=np.float64)[:, None]
-    wave_y = ys[None, :]
+    wave_y = np.clip(ys[None, :], 1.0, height - 2.0)
     sky_mask = y_grid < wave_y
 
-    grad_start_y = height * (1.0 - GRADIENT_BOTTOM_FRAC)
-    bottom_y = height - 1
-    span = max(bottom_y - grad_start_y, 1.0)
-    t = np.clip((y_grid - grad_start_y) / span, 0.0, 1.0)
+    below_len = np.maximum((height - 1) - wave_y, 1.0)
+    sky_prog = y_grid / wave_y
+    fill_prog = ((height - 1) - y_grid) / below_len
+    sky_alpha = fade_alpha(sky_prog, FADE_EDGE_FRAC_UP, FADE_GAMMA_UP)
+    fill_alpha = fade_alpha(fill_prog, FADE_EDGE_FRAC_DOWN, FADE_GAMMA_DOWN)
+    alpha = np.where(sky_mask, sky_alpha, fill_alpha)
 
-    top = np.array(FILL_TOP, dtype=np.float64)
-    bot = np.array(FILL_BOTTOM, dtype=np.float64)
-    grad_fill = (1.0 - t)[..., None] * top + t[..., None] * bot
-    solid_fill = np.broadcast_to(top, (height, width, 3))
-    fill = np.where((y_grid >= grad_start_y)[..., None], grad_fill, solid_fill)
+    sky = np.array(SKY_COLOR, dtype=np.uint8)
+    fill = np.array(FILL_COLOR, dtype=np.uint8)
+    rgb = np.where(sky_mask[..., None], sky, fill)
 
-    sky = np.array(SKY_COLOR, dtype=np.float64)
-    frame = np.where(sky_mask[..., None], sky, fill)
+    frame = np.zeros((height, width, 4), dtype=np.uint8)
+    frame[:, :, :3] = rgb
+    frame[:, :, 3] = (alpha * 255.0).astype(np.uint8)
 
-    img = Image.fromarray(frame.astype(np.uint8))
+    img = Image.fromarray(frame, "RGBA")
     draw = ImageDraw.Draw(img)
     xs = np.arange(width, dtype=np.float64)
     pts = list(zip(xs.tolist(), ys.tolist()))
     if len(pts) >= 2:
-        draw.line(pts, fill=LINE_COLOR, width=thick)
+        draw.line(pts, fill=(*LINE_COLOR, 255), width=thick)
 
     return np.asarray(img, dtype=np.uint8)
 
@@ -138,7 +154,6 @@ def draw_frame(wave, drive_v, width, height, vtrace, line_px, mode, floor, line_
 def main():
     audio_path = resolve(AUDIO)
     csv_path = resolve(DRIVE_CSV)
-    out = resolve(OUT or f"tang_oscilloscope_{DRIVE_MODE}.mp4")
 
     drive = load_drive(csv_path, DRIVE_COL, START_FRAME, END_FRAME)
     n_csv = len(drive)
@@ -158,27 +173,32 @@ def main():
     n = min(n_csv, n_audio)
     drive = drive[:n]
     print(f"帧 {START_FRAME}~{START_FRAME + n - 1}  共 {n} 帧 @ {FPS}fps ({n / FPS:.1f}s)")
-    print(f"drive 列 '{DRIVE_COL}'  mode={DRIVE_MODE}  floor={DRIVE_FLOOR}  window={WINDOW_MS}ms")
-
-    # ffmpeg: raw rgb24 + 音轨（按 START_FRAME 裁切对齐）
-    vin = [
-        "-f", "rawvideo", "-pix_fmt", "rgb24",
-        "-s", f"{WIDTH}x{HEIGHT}", "-r", str(FPS), "-i", "-",
-    ]
-    ss = START_FRAME / FPS
-    cmd = [
-        "ffmpeg", "-y", *vin,
-        "-ss", f"{ss:.4f}", "-i", audio_path,
-        "-map", "0:v", "-map", "1:a",
-        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "-preset", "veryfast",
-        "-c:a", "aac", "-shortest",
-        out,
-    ]
-    proc = subprocess.Popen(
-        cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-    )
+    print(f"输出 {OUTPUT}  drive={DRIVE_MODE}  window={WINDOW_MS}ms")
 
     window_samples = max(2, int(round(WINDOW_MS / 1000.0 * SR)))
+    proc = None
+
+    if OUTPUT == "png":
+        out_dir = resolve(OUT_DIR or "oscilloscope_png")
+        os.makedirs(out_dir, exist_ok=True)
+        print(f"PNG 目录 → {out_dir}")
+    elif OUTPUT == "mov_alpha":
+        out = resolve(OUT or "tang_oscilloscope_alpha.mov")
+        vin = [
+            "-f", "rawvideo", "-pix_fmt", "rgba",
+            "-s", f"{WIDTH}x{HEIGHT}", "-r", str(FPS), "-i", "-",
+        ]
+        cmd = [
+            "ffmpeg", "-y", *vin,
+            "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le",
+            out,
+        ]
+        proc = subprocess.Popen(
+            cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        )
+        print(f"透明 MOV → {out}")
+    else:
+        raise SystemExit(f"未知 OUTPUT: {OUTPUT!r}，用 png 或 mov_alpha")
 
     for i in range(n):
         fi = START_FRAME + i
@@ -190,15 +210,21 @@ def main():
             wave, drive[i], WIDTH, HEIGHT, VTRACE, LINE_PX,
             DRIVE_MODE, DRIVE_FLOOR, DRIVE_LINE_BOOST,
         )
-        proc.stdin.write(frame.tobytes())
+        if OUTPUT == "png":
+            path = os.path.join(out_dir, f"frame_{fi:06d}.png")
+            Image.fromarray(frame, "RGBA").save(path, compress_level=3)
+        else:
+            proc.stdin.write(frame.tobytes())
         if i % 500 == 0:
             print(f"  写入 {i}/{n} ...", flush=True)
 
-    proc.stdin.close()
-    rc = proc.wait()
-    if rc != 0:
-        raise SystemExit(f"ffmpeg 失败 exit={rc}")
-    print(f"完成 → {out}")
+    if proc is not None:
+        proc.stdin.close()
+        if proc.wait() != 0:
+            raise SystemExit("ffmpeg 编码失败")
+        print(f"完成 → {out}")
+    else:
+        print(f"完成 → {out_dir}  ({n} 张 PNG)")
 
 
 if __name__ == "__main__":
