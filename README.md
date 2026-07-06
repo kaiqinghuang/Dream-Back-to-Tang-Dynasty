@@ -1,0 +1,285 @@
+# valueInAI
+
+以音乐音频为驱动、生成同步视觉内容的工具链。围绕曲目 `tang.wav`（25 fps、竖屏 1072×1920），从音频提取「激动/高潮」驱动曲线，在 After Effects 里手工修整曲线手感，再驱动示波器画面与参考图山林树线动画。
+
+核心目录：`music-data/`（音频分析与示波器）、`ae/`（曲线导入导出）、`image-edit/`（图像序列与 AI 改图）。
+
+---
+
+## 整体流程
+
+```mermaid
+flowchart LR
+    A[tang.wav] --> B[tang_drive.py]
+    B --> C[tang_drive.csv]
+    C --> D[import_to_ae.jsx]
+    D --> E[AE 手工调曲线]
+    E --> F[export_from_ae.jsx]
+    F --> G[tang_drive_merged.csv]
+    G --> H1[oscilloscope.py]
+    G --> H2[oscilloscope-video.py]
+    G --> H3[drive-to-frames.py]
+    G --> H4[debug-curve-video.py]
+    H1 --> I[blend-oscilloscope-bg.py]
+    I --> J[合成帧序列 / 视频]
+    H3 --> K[树线动画帧序列]
+```
+
+| 阶段 | 做什么 | 主要产出 |
+|------|--------|----------|
+| 1. 提取 | 从音频算多通道特征，生成原始驱动曲线 | `music-data/tang_drive.csv` |
+| 2. 修整 | 在 AE 里用 Graph Editor 调 `drive` 手感 | Null 图层关键帧 |
+| 3. 导出 | 按帧插值补齐，得到最终驱动数据 | `ae/tang_drive_merged.csv` |
+| 4. 生成 | 用最终曲线驱动示波器 / 树线 / 调试图 | PNG 序列、MP4 |
+
+**建议顺序**：先跑小帧范围试效果（如 `START_FRAME=0`、`END_FRAME=200`），满意后再跑全片（约 10625 帧 / 425 秒）。
+
+---
+
+## 环境依赖
+
+### Python（`music-data/`、`image-edit/drive-to-frames.py`）
+
+```bash
+pip install numpy pillow soundfile librosa scipy matplotlib
+```
+
+部分脚本还需要系统已安装 **ffmpeg**（示波器视频、曲线 debug 视频）。
+
+### Node.js（`image-edit/edit-image.mjs`，可选）
+
+```bash
+# 需要 FAL_KEY，见 image-edit/GUIDE.md
+node edit-image.mjs --image <图> --prompt "<指令>"
+```
+
+### Adobe After Effects（`ae/*.jsx`）
+
+在 AE 中：**文件 → 脚本 → 运行脚本文件…**
+
+---
+
+## 目录说明
+
+```
+valueInAI/
+├── music-data/          # 音频特征提取 + 示波器生成
+├── ae/                  # AE 曲线导入导出 + 最终驱动 CSV
+├── image-edit/          # 树线动画 + AI 改图
+├── photo/               # 参考背景图（如 window2.jpg）
+└── pr/                  # Premiere 工程；原始 tang_drive.csv 也可能在此
+```
+
+`.gitignore` 已忽略大批量中间产物（如 `oscilloscope_png/`、`oscilloscope_composited/`、`image-edit/output/`）。
+
+---
+
+## music-data/
+
+与 `tang.wav` 同目录放置音频文件。所有脚本顶部的**配置区**可直接改参数，无需命令行参数。
+
+### `tang_drive.py` — 音频特征提取
+
+从 `tang.wav` 逐帧（25 fps）提取多条 0~1 归一化曲线，核心是 **`drive`**：运动量 × 能量地板，强调「炸一下再回落」，避免长时间 plateau。
+
+| 列名 | 含义 |
+|------|------|
+| `drive` | 主驱动，喂给所有视觉脚本 |
+| `feel` | 感知响度 + 自适应对比，更贴人耳起伏 |
+| `move` | 运动量（起音、亮度上冲等） |
+| `floor` | 能量地板，段落有多「炸」 |
+| `loud` / `bright` / `vocal` | 响度、高频、人声强度 |
+| `energy` | 老版 0.6×rms + 0.4×onset 包络 |
+
+```bash
+cd music-data
+python tang_drive.py
+# → tang_drive.csv / tang_drive.json / tang_drive.png（预览图）
+```
+
+### `debug-curve-video.py` — 曲线手感调试
+
+把 CSV 某一列画成白底黑线（高度 = 数值），混上 `tang.wav`，边听边看曲线是否对味。
+
+```bash
+python3 debug-curve-video.py
+# 改 COLUMN = "drive" | "feel" | "move" ...
+# → debug_drive.mp4
+```
+
+默认读取 `ae/tang_drive_merged.csv`（修整后的最终曲线）。
+
+### `oscilloscope.py` — 透明示波器 PNG 序列
+
+传统 YT 示波器风格：波线上方天空色 `(200,231,245)`，下方山林色 `(170,201,185)`，带 Alpha 渐隐，适合进 AE / PR 叠加。
+
+- `OUTPUT = "png"`：逐帧 PNG → `oscilloscope_png/frame_XXXXXX.png`
+- `OUTPUT = "mov_alpha"`：单文件 ProRes 4444 透明 MOV
+
+`drive` 通过 `DRIVE_MODE` 影响波形：`gain`（振幅缩放，默认）、`thickness`（线宽）、`none`（不驱动）。
+
+```bash
+python3 oscilloscope.py
+```
+
+### `oscilloscope-video.py` — 纯色示波器 MP4
+
+与上面同款示波器，但**无透明、无渐变**，直接编码带音轨的 MP4，适合快速预览成片效果。
+
+```bash
+python3 oscilloscope-video.py
+# → tang_oscilloscope_video.mp4
+```
+
+### `blend-oscilloscope-bg.py` — 示波器叠背景
+
+把 `oscilloscope_png/` 逐帧叠到 `photo/window2.jpg` 上，整体不透明度 `OVERLAY_OPACITY`（默认 0.85），透明区域露出背景。
+
+```bash
+python3 blend-oscilloscope-bg.py
+# → oscilloscope_composited/frame_XXXXXX.png
+```
+
+---
+
+## ae/
+
+AE 负责把算法生成的曲线**调成你想要的手感**（稀疏关键帧 + Graph Editor 曲线），再导出为逐帧完整的驱动表。
+
+### `import_to_ae.jsx` — 导入曲线到 AE
+
+1. 在 AE 打开/选中一个合成（Composition）
+2. 修改脚本内 `CSV_PATH`（指向 `tang_drive.csv`）、`FEATURE_NAME`（如 `drive`）
+3. 运行脚本 → 创建 Null 图层 `DataCurve_<列名>`，带 Slider Control 关键帧
+
+可调 `DOWNSAMPLE_STEP`：每隔 N 帧打一个关键帧，关键帧越少越好在 Graph Editor 里操作。
+
+### `export_from_ae.jsx` — 从 AE 导出最终 CSV
+
+1. 在 Timeline 里用 Graph Editor 调整好 `DataCurve_drive` 的 Slider 曲线
+2. 运行脚本 → 按 25 fps 逐帧导出，缺关键帧的帧位用**线性插值**补齐
+
+产出：`ae/tang_drive_merged.csv`（列：`frame,time,drive`），后续所有视觉脚本都读这份文件。
+
+### 其它文件
+
+| 文件 | 说明 |
+|------|------|
+| `tang_drive_merged.csv` | 最终驱动数据（约 10625 帧） |
+| `value_denoise.txt` | 逐行数值，可作参考或手工平滑后的辅助数据 |
+| `Untitled Project.aep` | AE 工程文件 |
+
+> **路径注意**：jsx 脚本里 CSV 路径目前写死为绝对路径，换机器后需改成你本地的路径。Python 脚本里的 `DRIVE_CSV`、`BACKGROUND` 等同理。
+
+---
+
+## image-edit/
+
+### `drive-to-frames.py` — 驱动山林树线高度
+
+用 `tang_drive_merged.csv` 的 `drive`（0~1）控制参考图中**树线（treeline）距底部的高度百分比**，逐帧输出 PNG。
+
+算法要点：
+
+1. 自动检测源图树线位置（亮度阈值）
+2. **天空背景固定**：取源图顶部天空带拉满整屏，所有帧共用，避免天空闪烁
+3. 每帧只贴山林带：树线变高 → 拉升山林；变矮 → 平移山林（底部裁切）
+4. 顶部 `FEATHER` 像素羽化，软化天空与山林接缝
+
+```bash
+cd image-edit
+python3 drive-to-frames.py
+# 改 IMAGE_PATH / START_FRAME / END_FRAME / OUT_DIR
+# → output/9001-10624/drive-frame-XXXX.png
+```
+
+树线检测相关旋钮（配置区）：
+
+| 参数 | 作用 |
+|------|------|
+| `SKY_REF_TOP_DIV` | 天空参考取样区（顶部 1/N 行） |
+| `FOREST_LUM_PERCENTILE` | 山林暗部亮度分位 |
+| `TREELINE_THRESHOLD_BLEND` | 天空亮 vs 山林暗的阈值混合比 |
+| `TREELINE_MARGIN` | 裁切线上移，保留树梢毛刺 |
+| `FEATHER` | 山林顶边羽化高度（px） |
+
+历史输出目录（生成产物，非脚本）：`waveOutput/`、`waveTreelineOutput/`、`wave-0-10624/` 等。
+
+### `edit-image.mjs` — AI 改图（可选）
+
+调用 FAL 图像编辑 API，按自然语言指令改图。详见 [`image-edit/GUIDE.md`](image-edit/GUIDE.md)。
+
+```bash
+node edit-image.mjs --image ../photo/window2.jpg --prompt "把天空换成黄昏"
+```
+
+---
+
+## 常用参数对照
+
+各脚本共享的约定：
+
+| 项 | 值 |
+|----|-----|
+| 帧率 | 25 fps |
+| 分辨率 | 1072 × 1920（竖屏） |
+| 音频采样率（示波器） | 48000 Hz |
+| 主驱动列 | `drive`（0 = 安静，1 = 最激烈） |
+| 最终 CSV | `ae/tang_drive_merged.csv` |
+| 参考背景 | `photo/window2.jpg` |
+
+示波器外观（`oscilloscope.py` / `oscilloscope-video.py`）：
+
+| 参数 | 默认 | 含义 |
+|------|------|------|
+| `WAVE_BASELINE` | 0.38 | 静音时波线高度（0=顶，1=底） |
+| `VTRACE` | 0.8 | 波形振幅 |
+| `WINDOW_MS` | 7 | 每帧取的音频窗口（毫秒） |
+| `DRIVE_MODE` | `gain` | drive 如何影响波形 |
+
+---
+
+## 快速上手（最小路径）
+
+```bash
+# 1. 提取音频特征
+cd music-data && python tang_drive.py
+
+# 2. 在 AE 中运行 import_to_ae.jsx → 调曲线 → 运行 export_from_ae.jsx
+
+# 3a. 快速看曲线对不对
+python3 debug-curve-video.py
+
+# 3b. 生成示波器预览视频
+python3 oscilloscope-video.py
+
+# 3c. 或：透明 PNG → 叠背景
+python3 oscilloscope.py
+python3 blend-oscilloscope-bg.py
+
+# 4. 生成树线动画帧
+cd ../image-edit && python3 drive-to-frames.py
+```
+
+全片渲染前，务必先把 `START_FRAME` / `END_FRAME` 设成小范围试跑。
+
+---
+
+## 故障排查
+
+| 现象 | 可能原因 |
+|------|----------|
+| `CSV 帧范围为空` | `START_FRAME` / `END_FRAME` 超出 CSV 行数 |
+| `ffmpeg 编码失败` | 未安装 ffmpeg，或 stdin 管道中断 |
+| jsx 找不到 CSV | 脚本内 `CSV_PATH` 仍为旧机器的绝对路径 |
+| 示波器与音频不同步 | 确认 CSV、音频都是 25 fps；`tang_drive_merged.csv` 是否为最新导出 |
+| 树线检测偏移 | 调 `TREELINE_THRESHOLD_BLEND`、`TREELINE_MARGIN`；换参考图后需重新检测 |
+| `ModuleNotFoundError` | 按上文安装对应 Python 包 |
+
+---
+
+## 相关目录（不在本文展开）
+
+- `photo/` — 参考图、AI 出图素材
+- `pr/` — Premiere 剪辑工程
+- `image-blaster/` — 独立的图像编辑 Web 应用
