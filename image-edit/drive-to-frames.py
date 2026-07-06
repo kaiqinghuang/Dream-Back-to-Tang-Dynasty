@@ -18,11 +18,11 @@ from PIL import Image
 
 # ==================== 手动配置区(改这里) ====================
 IMAGE_PATH  = "/Users/hhh/Documents/homework/works/valueInAI/photo/window2.jpg"   # 参考图路径; 可填绝对路径
-START_FRAME = 0                       # 起始帧 (含)
-END_FRAME   = 3000                      # 结尾帧 (含)
+START_FRAME = 9001                       # 起始帧 (含)
+END_FRAME   = 10624                      # 结尾帧 (含)
 DRIVE_CSV   = "/Users/hhh/Documents/homework/works/valueInAI/ae/tang_drive_merged.csv"
 DATA_COLUMN = "drive"                    # 用哪一列驱动 treeline
-OUT_DIR     = "/Users/hhh/Documents/homework/works/valueInAI/image-edit/output"                   # 输出目录
+OUT_DIR     = "output/9001-10624"                   # 输出目录
 
 # --- 天空 / 山林树线检测阈值 ---
 # 算法: 每行平均亮度 lum; 从上往下找首个 lum < threshold 的行作为树线 crest
