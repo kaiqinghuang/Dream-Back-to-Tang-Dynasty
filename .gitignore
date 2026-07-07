@@ -1,4 +1,43 @@
+# Generated / output directories
 image-edit/output/
 aioutput/
-music-data/oscilloscope_png
-music-data/oscilloscope_composited
+music-data/oscilloscope_png/
+music-data/oscilloscope_composited/
+AIexpanding/
+pr/
+image-blaster/worlds/*/output/
+image-blaster/app/public/butterfly/butterfly.png
+
+# Asset directories (reference images, 3D models, AI-generated images)
+photo/
+model/
+
+# Large media files
+*.wav
+*.mp4
+*.psd
+*.flac
+*.mov
+*.avi
+*.mkv
+
+# 3D / design source files
+*.blend
+*.aep
+*.cfa
+*.pek
+*.prmf
+*.prin
+*.prproj
+*.obj
+*.fbx
+*.FBX
+*.zip
+*.spz
+
+# Python cache
+__pycache__/
+*.pyc
+
+# OS
+.DS_Store
