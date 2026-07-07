@@ -44,7 +44,14 @@ flowchart LR
 pip install numpy pillow soundfile librosa scipy matplotlib
 ```
 
-部分脚本还需要系统已安装 **ffmpeg**（示波器视频、曲线 debug 视频）。
+| 脚本 | 必需包 | ffmpeg |
+|------|--------|--------|
+| `tang_drive.py` | numpy, librosa, scipy, matplotlib | 否 |
+| `oscilloscope.py` | numpy, pillow, soundfile | 仅 `mov_alpha` |
+| `oscilloscope-video.py` | numpy, pillow, soundfile | 是 |
+| `blend-oscilloscope-bg.py` | pillow | 否 |
+| `debug-curve-video.py` | numpy | 是 |
+| `drive-to-frames.py` | numpy, pillow | 否 |
 
 ### Node.js（`image-edit/edit-image.mjs`，可选）
 
@@ -111,12 +118,22 @@ python3 debug-curve-video.py
 
 ### `oscilloscope.py` — 透明示波器 PNG 序列
 
-传统 YT 示波器风格：波线上方天空色 `(200,231,245)`，下方山林色 `(170,201,185)`，带 Alpha 渐隐，适合进 AE / PR 叠加。
+传统 YT 示波器风格，与 `oscilloscope-video.py` **共用同一套 drive 曲线与波形算法**，仅输出形式不同（带 Alpha 渐隐）。
 
-- `OUTPUT = "png"`：逐帧 PNG → `oscilloscope_png/frame_XXXXXX.png`
-- `OUTPUT = "mov_alpha"`：单文件 ProRes 4444 透明 MOV
+**填充与透明**
 
-`drive` 通过 `DRIVE_MODE` 影响波形：`gain`（振幅缩放，默认）、`thickness`（线宽）、`none`（不驱动）。
+| 区域 | 颜色 | Alpha |
+|------|------|--------|
+| 波线上方 | `(200,231,245)` 天空 | 波线处不透明 → 顶部全透明 |
+| 波线下方 | `(170,201,185)` 山林 | 波线处不透明 → 底部全透明 |
+| 波线 | `(170,201,185)` | 始终不透明 |
+
+上方 / 下方渐隐可分开调：`FADE_EDGE_FRAC_UP/DOWN`、`FADE_GAMMA_UP/DOWN`。
+
+**输出**
+
+- `OUTPUT = "png"` → `oscilloscope_png/frame_XXXXXX.png`（推荐，进 AE / PR）
+- `OUTPUT = "mov_alpha"` → ProRes 4444 透明 MOV（需 ffmpeg）
 
 ```bash
 python3 oscilloscope.py
@@ -124,16 +141,36 @@ python3 oscilloscope.py
 
 ### `oscilloscope-video.py` — 纯色示波器 MP4
 
-与上面同款示波器，但**无透明、无渐变**，直接编码带音轨的 MP4，适合快速预览成片效果。
+与 `oscilloscope.py` 同款示波器算法，**无透明、无渐变**，直接编码带音轨 MP4，适合快速预览成片。
 
 ```bash
 python3 oscilloscope-video.py
 # → tang_oscilloscope_video.mp4
 ```
 
+> **两脚本同步**：调整 drive 手感时，请同时改 `oscilloscope.py` 与 `oscilloscope-video.py` 中的 drive / 波形参数（见下表），保证 PNG 与 MP4 一致。
+
+### 示波器 drive 曲线（`oscilloscope.py` / `oscilloscope-video.py`）
+
+`drive`（0~1）经 **`drive_to_scale()`** 映射为振幅倍率，再乘波形高度。默认 `DRIVE_MAP_MODE = "curve"`：压低日常段、突出 `drive ≥ 0.9` 的高潮。
+
+| 参数 | 当前参考值 | 含义 |
+|------|------------|------|
+| `DRIVE_MAP_MODE` | `curve` | `linear` = 旧版线性；`curve` = 分段曲线 |
+| `DRIVE_FLOOR` | `0.005` | drive≈0 时的最低振幅保底 |
+| `DRIVE_GAIN_POW` | `1.61` | drive &lt; 阈值时的压缩幂次，越大中段越收 |
+| `MID_CEILING` | `0.61` | drive 未达高潮前，振幅占满幅的上限 |
+| `PEAK_THRESH` | `0.9` | 视为「高潮」的 drive 门槛 |
+| `PEAK_BOOST` | `0.37` | 高潮可超出满幅的额外比例（scale 可 &gt; 1，波线顶格） |
+| `PEAK_POW` | `1.0` | 高潮段爬升曲线，&gt;1 更晚才炸开 |
+| `WAVE_NORM_MODE` | `peak` | `peak` = 每帧峰值归一化（保持波线形态）；`soft` / `global` 可选 |
+| `DRIVE_MODE` | `gain` | `gain` 调振幅；`thickness` 调线宽；`none` 不驱动 |
+
+**波形形态**：左右锯齿形状由原始音频 + `WINDOW_MS` 决定；`WAVE_NORM_MODE = "peak"` 时帧内轮廓与旧版一致，变的是 drive 控制的**整体跳多高**。
+
 ### `blend-oscilloscope-bg.py` — 示波器叠背景
 
-把 `oscilloscope_png/` 逐帧叠到 `photo/window2.jpg` 上，整体不透明度 `OVERLAY_OPACITY`（默认 0.85），透明区域露出背景。
+把 `oscilloscope_png/` 逐帧叠到 `photo/window2.jpg` 上。上层整体不透明度 `OVERLAY_OPACITY`（默认约 0.92）；PNG 自带 Alpha 仍生效，透明处露出背景。
 
 ```bash
 python3 blend-oscilloscope-bg.py
@@ -228,14 +265,24 @@ node edit-image.mjs --image ../photo/window2.jpg --prompt "把天空换成黄昏
 | 最终 CSV | `ae/tang_drive_merged.csv` |
 | 参考背景 | `photo/window2.jpg` |
 
-示波器外观（`oscilloscope.py` / `oscilloscope-video.py`）：
+示波器几何（`oscilloscope.py` / `oscilloscope-video.py`）：
 
-| 参数 | 默认 | 含义 |
-|------|------|------|
+| 参数 | 参考值 | 含义 |
+|------|--------|------|
 | `WAVE_BASELINE` | 0.38 | 静音时波线高度（0=顶，1=底） |
-| `VTRACE` | 0.8 | 波形振幅 |
-| `WINDOW_MS` | 7 | 每帧取的音频窗口（毫秒） |
-| `DRIVE_MODE` | `gain` | drive 如何影响波形 |
+| `VTRACE` | 0.8 | 波形最大振幅 |
+| `WINDOW_MS` | 7 | 每帧横轴取的音频窗口（ms），越小线越密 |
+
+透明渐隐（仅 `oscilloscope.py`）：
+
+| 参数 | 参考值 | 含义 |
+|------|--------|------|
+| `FADE_EDGE_FRAC_UP` | 0.35 | 上方从顶边向内参与渐变的比例 |
+| `FADE_GAMMA_UP` | 1.2 | 上方渐变曲线幂次 |
+| `FADE_EDGE_FRAC_DOWN` | 0.11 | 下方从底边向内参与渐变的比例 |
+| `FADE_GAMMA_DOWN` | 4.0 | 下方渐变曲线幂次 |
+
+drive 曲线与振幅详见上文「示波器 drive 曲线」表。
 
 ---
 
@@ -272,7 +319,9 @@ cd ../image-edit && python3 drive-to-frames.py
 | `CSV 帧范围为空` | `START_FRAME` / `END_FRAME` 超出 CSV 行数 |
 | `ffmpeg 编码失败` | 未安装 ffmpeg，或 stdin 管道中断 |
 | jsx 找不到 CSV | 脚本内 `CSV_PATH` 仍为旧机器的绝对路径 |
-| 示波器与音频不同步 | 确认 CSV、音频都是 25 fps；`tang_drive_merged.csv` 是否为最新导出 |
+| 示波器与音频不同步 | 确认 CSV、音频均为 25 fps；`tang_drive_merged.csv` 是否为最新 AE 导出 |
+| 高潮不够炸 / 日常太跳 | 调 `MID_CEILING`、`PEAK_BOOST`、`DRIVE_GAIN_POW`（两示波器脚本同步改） |
+| PNG 与 MP4 手感不一致 | 检查两脚本 drive / 波形参数是否相同 |
 | 树线检测偏移 | 调 `TREELINE_THRESHOLD_BLEND`、`TREELINE_MARGIN`；换参考图后需重新检测 |
 | `ModuleNotFoundError` | 按上文安装对应 Python 包 |
 
@@ -283,3 +332,9 @@ cd ../image-edit && python3 drive-to-frames.py
 - `photo/` — 参考图、AI 出图素材
 - `pr/` — Premiere 剪辑工程
 - `image-blaster/` — 独立的图像编辑 Web 应用
+
+---
+
+## 文档维护
+
+对示波器 pipeline、drive 曲线、AE 工作流或目录结构做**较大改动**时，请同步更新本 README。
