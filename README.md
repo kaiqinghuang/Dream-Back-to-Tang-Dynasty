@@ -1,8 +1,34 @@
-# valueInAI
+# Dream Back to Tang Dynasty（valueInAI）
 
 以音乐音频为驱动、生成同步视觉内容的工具链。围绕曲目 `tang.wav`（25 fps、竖屏 1072×1920），从音频提取「激动/高潮」驱动曲线，在 After Effects 里手工修整曲线手感，再驱动示波器画面与参考图山林树线动画。
 
-核心目录：`music-data/`（音频分析与示波器）、`ae/`（曲线导入导出）、`image-edit/`（图像序列与 AI 改图）。
+**GitHub**：https://github.com/kaiqinghuang/Dream-Back-to-Tang-Dynasty
+
+核心目录（已纳入版本库）：`music-data/`（音频分析与示波器）、`ae/`（曲线导入导出）、`image-edit/`（图像序列与 AI 改图）、`image-blaster/`（独立 Web 应用）。
+
+---
+
+## Clone 与本地素材
+
+仓库只跟踪**脚本、配置 CSV 和小体积数据**；大体积媒体与工程文件需在本机自行放置（见 `.gitignore`）。
+
+```bash
+git clone https://github.com/kaiqinghuang/Dream-Back-to-Tang-Dynasty.git
+cd Dream-Back-to-Tang-Dynasty
+pip install numpy pillow soundfile librosa scipy matplotlib
+```
+
+| 本地需准备 | 放置位置 | 用途 |
+|------------|----------|------|
+| `tang.wav` | `music-data/tang.wav` | 特征提取、示波器、debug 视频 |
+| 参考背景图 | `photo/window2.jpg` 等 | `blend-oscilloscope-bg.py`、`drive-to-frames.py` |
+| AE 工程（可选） | `ae/` 下本地 `.aep` | 曲线手工修整（不提交 Git） |
+| Premiere 工程（可选） | `pr/` | 剪辑合成（不提交 Git） |
+| 3D 模型（可选） | `model/` | 其它视觉实验（不提交 Git） |
+
+仓库内已包含 `music-data/tang_drive.csv` / `tang_drive.json` 及 `ae/tang_drive_merged.csv`，可**跳过**「从 wav 提取 → AE 修整」直接试跑示波器与树线脚本；但若改了音频或曲线，需重新生成 CSV 并更新本地 wav。
+
+生成物（PNG 序列、MP4、合成帧等）写入各脚本配置的输出目录，默认已在 `.gitignore` 中，不会进入 Git。
 
 ---
 
@@ -70,20 +96,31 @@ node edit-image.mjs --image <图> --prompt "<指令>"
 
 ```
 valueInAI/
-├── music-data/          # 音频特征提取 + 示波器生成
-├── ae/                  # AE 曲线导入导出 + 最终驱动 CSV
-├── image-edit/          # 树线动画 + AI 改图
-├── photo/               # 参考背景图（如 window2.jpg）
-└── pr/                  # Premiere 工程；原始 tang_drive.csv 也可能在此
+├── music-data/          # [Git] 脚本 + tang_drive.*；tang.wav 需本地放置
+├── ae/                  # [Git] jsx + tang_drive_merged.csv；.aep 仅本地
+├── image-edit/          # [Git] 脚本；output/ 等为生成物
+├── image-blaster/       # [Git] 独立图像编辑 Web 应用
+├── photo/               # [本地] 参考图、AI 出图（不提交）
+├── model/               # [本地] 3D 模型与贴图（不提交）
+├── pr/                  # [本地] Premiere 工程（不提交）
+└── AIexpanding/         # [本地] ComfyUI 实验输出（不提交）
 ```
 
-`.gitignore` 已忽略大批量中间产物（如 `oscilloscope_png/`、`oscilloscope_composited/`、`image-edit/output/`）。
+### `.gitignore` 概要
+
+| 类别 | 规则示例 |
+|------|----------|
+| 输出目录 | `music-data/oscilloscope_png/`、`oscilloscope_composited/`、`image-edit/output/`、`aioutput/`、`image-blaster/worlds/*/output/` |
+| 本地工程与素材目录 | `photo/`、`model/`、`pr/`、`AIexpanding/` |
+| 大媒体 | `*.wav`、`*.mp4`、`*.psd`、`*.flac`、`*.mov` 等 |
+| 3D / 剪辑工程 | `*.blend`、`*.aep`、`*.prproj`、`*.obj`、`*.fbx`、`*.spz` 等 |
+| 缓存 | `__pycache__/`、`*.pyc`、`.DS_Store` |
 
 ---
 
 ## music-data/
 
-与 `tang.wav` 同目录放置音频文件。所有脚本顶部的**配置区**可直接改参数，无需命令行参数。
+将 `tang.wav` 放在本目录（**不在 Git 中**，需自行拷贝）。所有脚本顶部的**配置区**可直接改参数，无需命令行参数。
 
 ### `tang_drive.py` — 音频特征提取
 
@@ -198,15 +235,17 @@ AE 负责把算法生成的曲线**调成你想要的手感**（稀疏关键帧 
 
 产出：`ae/tang_drive_merged.csv`（列：`frame,time,drive`），后续所有视觉脚本都读这份文件。
 
-### 其它文件
+### 版本库中的文件
 
 | 文件 | 说明 |
 |------|------|
+| `import_to_ae.jsx` / `export_from_ae.jsx` | 曲线导入 / 导出脚本 |
 | `tang_drive_merged.csv` | 最终驱动数据（约 10625 帧） |
 | `value_denoise.txt` | 逐行数值，可作参考或手工平滑后的辅助数据 |
-| `Untitled Project.aep` | AE 工程文件 |
 
-> **路径注意**：jsx 脚本里 CSV 路径目前写死为绝对路径，换机器后需改成你本地的路径。Python 脚本里的 `DRIVE_CSV`、`BACKGROUND` 等同理。
+AE 工程文件（`*.aep`）仅保存在本地，已列入 `.gitignore`。
+
+> **路径注意**：jsx 脚本里 CSV 路径目前写死为绝对路径，clone 后需改成你本地的路径。Python 脚本里的 `DRIVE_CSV`、`BACKGROUND` 等同理。
 
 ---
 
@@ -288,6 +327,8 @@ drive 曲线与振幅详见上文「示波器 drive 曲线」表。
 
 ## 快速上手（最小路径）
 
+前提：已将 `music-data/tang.wav` 与 `photo/window2.jpg` 放到本地对应目录。
+
 ```bash
 # 1. 提取音频特征
 cd music-data && python tang_drive.py
@@ -324,17 +365,22 @@ cd ../image-edit && python3 drive-to-frames.py
 | PNG 与 MP4 手感不一致 | 检查两脚本 drive / 波形参数是否相同 |
 | 树线检测偏移 | 调 `TREELINE_THRESHOLD_BLEND`、`TREELINE_MARGIN`；换参考图后需重新检测 |
 | `ModuleNotFoundError` | 按上文安装对应 Python 包 |
+| `找不到 tang.wav` / 音频读取失败 | 将音频放到 `music-data/tang.wav`（该文件不随 Git 分发） |
+| 叠背景 / 树线脚本报错找不到图 | 将参考图放到 `photo/`（如 `window2.jpg`） |
 
 ---
 
-## 相关目录（不在本文展开）
+## 相关目录（本地 / 不提交 Git）
 
-- `photo/` — 参考图、AI 出图素材
-- `pr/` — Premiere 剪辑工程
-- `image-blaster/` — 独立的图像编辑 Web 应用
+- `photo/` — 参考图、ComfyUI 出图素材
+- `model/` — Blender / FBX 模型与贴图
+- `pr/` — Premiere 剪辑工程与预览缓存
+- `AIexpanding/` — ComfyUI 批量实验图
+
+`image-blaster/` 的脚本与源码在 Git 中；其 `worlds/*/output/` 与世界资源生成物在本地。
 
 ---
 
 ## 文档维护
 
-对示波器 pipeline、drive 曲线、AE 工作流或目录结构做**较大改动**时，请同步更新本 README。
+对示波器 pipeline、drive 曲线、AE 工作流、`.gitignore` 或目录结构做**较大改动**时，请同步更新本 README。
