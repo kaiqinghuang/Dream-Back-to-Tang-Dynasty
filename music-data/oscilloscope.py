@@ -42,8 +42,8 @@ LINE_PX      = 3
 # FADE_GAMMA_*: 渐变曲线幂次，>1 半透区往波线收拢
 FADE_EDGE_FRAC_UP   = 0.15   # 波线上方（天空）
 FADE_GAMMA_UP       = 1.2
-FADE_EDGE_FRAC_DOWN = 0.06   # 波线下方（山林）
-FADE_GAMMA_DOWN     = 8
+FADE_EDGE_FRAC_DOWN = 0.05   # 波线下方（山林）
+FADE_GAMMA_DOWN     = 8.5
 
 VTRACE        = 0.8
 WAVE_BASELINE = 0.38            # 静音波线高度(0=顶 1=底)

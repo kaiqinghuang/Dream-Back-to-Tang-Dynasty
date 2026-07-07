@@ -12,9 +12,9 @@ import os
 from PIL import Image
 
 # ==================== 配置区 ====================
-OVERLAY_DIR = "oscilloscope_png/1001-1400"   # oscilloscope.py 输出的 PNG 目录
+OVERLAY_DIR = "oscilloscope_png/0-200"   # oscilloscope.py 输出的 PNG 目录
 BACKGROUND  = "/Users/hhh/Documents/homework/works/valueInAI/photo/window2.jpg"
-OUT_DIR     = "oscilloscope_composited/1001-1400"   # 混合结果输出目录
+OUT_DIR     = "oscilloscope_composited/0-200"   # 混合结果输出目录
 
 OVERLAY_OPACITY = 0.92            # 上层整体透明度(0=全透 1=不透明)
 
