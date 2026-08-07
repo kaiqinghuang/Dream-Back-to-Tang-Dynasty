@@ -40,10 +40,10 @@ LINE_PX      = 3
 # 透明渐隐（波线处 alpha=1，顶/底 alpha=0）— 上方 / 下方分开调
 # FADE_EDGE_FRAC_*: 该侧总高度里，从顶/底边向内参与渐变的比例
 # FADE_GAMMA_*: 渐变曲线幂次，>1 半透区往波线收拢
-FADE_EDGE_FRAC_UP   = 0.38   # 波线上方（天空）
-FADE_GAMMA_UP       = 1.0
-FADE_EDGE_FRAC_DOWN = 0.06   # 波线下方（山林）
-FADE_GAMMA_DOWN     = 3.5
+FADE_EDGE_FRAC_UP   = 0.8   # 波线上方（天空）
+FADE_GAMMA_UP       = 0.06
+FADE_EDGE_FRAC_DOWN = 0.05   # 波线下方（山林）
+FADE_GAMMA_DOWN     = 4.0
 
 VTRACE        = 0.80
 WAVE_BASELINE = 0.41            # 静音波线高度(0=顶 1=底)
@@ -61,7 +61,7 @@ DRIVE_GAIN_POW = 1.61
 MID_CEILING    = 0.61
 
 PEAK_THRESH    = 0.9
-PEAK_BOOST     = 0.37
+PEAK_BOOST     = 0.47
 PEAK_POW       = 1.0
 
 # --- 波形归一化 ---
@@ -70,11 +70,11 @@ WAVE_NORM_SOFT = 0.32             # 仅 soft 模式生效
 
 # 输出：png = 逐帧 PNG 目录；mov_alpha = 透明 ProRes MOV
 OUTPUT       = "png"
-OUT_DIR      = "oscilloscope_png/9401-9800"              # png 模式目录；None → oscilloscope_png/
+OUT_DIR      = "oscilloscope_peak/png/4103-4213"              # png 模式目录；None → oscilloscope_png/
 OUT          = None              # mov_alpha 文件；None → tang_oscilloscope_alpha.mov
 
-START_FRAME = 9401
-END_FRAME   = 9800
+START_FRAME = 4103
+END_FRAME   = 4213
 # ===============================================
 
 HERE = os.path.dirname(os.path.abspath(__file__))

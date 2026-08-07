@@ -1,8 +1,17 @@
 """
-oscilloscope test.py —— 示波器测试版：高潮冲顶时波线/下方快速变色。
+oscilloscope.py —— 传统 YT 示波器，25fps 与 tang.wav 对齐。
 
-默认波线及下方保持 (170,201,185)。
-仅当波线冲入画布顶部 GRAD_TOP_FRAC 区域时，按波线高度快速渐变为 (143,135,116)。
+输出带 Alpha 透明通道：
+  png        每帧一张 PNG（推荐，直接进 AE / PR 合成）
+  mov_alpha  ProRes 4444 透明视频（单文件）
+
+填充规则：
+  波线上方 (200,231,245)，顶边纯实 → 越靠近波线越透明
+  波线下方 (170,201,185)，向下透明度渐减，到底全透明
+  波线本身不透明
+
+依赖: pip install numpy pillow soundfile
+      png 模式无需 ffmpeg；mov_alpha 需要 ffmpeg
 """
 import csv
 import os
@@ -24,25 +33,17 @@ SR         = 48000
 
 # 示波器外观
 SKY_COLOR    = (200, 231, 245)   # 波线上方
-FILL_COLOR     = (170, 201, 185)   # 默认：波线及下方
-FILL_COLOR_TOP = (212, 202, 180)   # 岩石乳白（冲进顶区后的目标色）
-LINE_PX        = 3
+FILL_COLOR   = (170, 201, 185)   # 波线下方
+LINE_COLOR   = (170, 201, 185)   # 波线（不透明）
+LINE_PX      = 3
 
-# 高潮变色：波线 y 高于此线（更靠顶）时开始混色
-#   GRAD_ZONE_FRAC=0.35 → 波线进入画面上方 35% 即触发
-#   GRAD_SHARPNESS 越小变色越快、越明显（推荐 0.3~0.6；勿用超大值！）
-#   GRAD_AMOUNT 混色强度 0~1
-GRAD_ZONE_FRAC = 0.3
-GRAD_SHARPNESS = 0.4
-GRAD_AMOUNT    = 1.0
-
-# 透明渐隐（波线处 alpha=1，顶/底 alpha=0）— 上方 / 下方分开调
-# FADE_EDGE_FRAC_*: 该侧总高度里，从顶/底边向内参与渐变的比例
-# FADE_GAMMA_*: 渐变曲线幂次，>1 半透区往波线收拢
-FADE_EDGE_FRAC_UP   = 0.35   # 波线上方（天空）
-FADE_GAMMA_UP       = 1.2
-FADE_EDGE_FRAC_DOWN = 0.07   # 波线下方（山林）
-FADE_GAMMA_DOWN     = 1.8
+# 天空：顶边往下 FADE_EDGE_FRAC_UP 比例纯实，剩余部分渐隐到波线
+# FADE_EDGE_FRAC_UP = 0.9 → 上方 90% 纯实，下方 10% 参与渐变
+# FADE_GAMMA_UP = 1.0 → 渐隐区均匀线性；≠1 则曲线弯曲
+FADE_EDGE_FRAC_UP   = 0.50
+FADE_GAMMA_UP       = 1.0
+FADE_EDGE_FRAC_DOWN = 0.01   # 波线下方（山林）
+FADE_GAMMA_DOWN     = 10.0
 
 VTRACE        = 0.80
 WAVE_BASELINE = 0.41            # 静音波线高度(0=顶 1=底)
@@ -60,7 +61,7 @@ DRIVE_GAIN_POW = 1.61
 MID_CEILING    = 0.61
 
 PEAK_THRESH    = 0.9
-PEAK_BOOST     = 0.37
+PEAK_BOOST     = 0.47
 PEAK_POW       = 1.0
 
 # --- 波形归一化 ---
@@ -69,11 +70,11 @@ WAVE_NORM_SOFT = 0.32             # 仅 soft 模式生效
 
 # 输出：png = 逐帧 PNG 目录；mov_alpha = 透明 ProRes MOV
 OUTPUT       = "png"
-OUT_DIR      = "oscilloscope_png_test/3801-4200"
+OUT_DIR      = "oscilloscope_peak/png/9134-9260"              # png 模式目录；None → oscilloscope_png/
 OUT          = None              # mov_alpha 文件；None → tang_oscilloscope_alpha.mov
 
-START_FRAME = 3801
-END_FRAME   = 4200
+START_FRAME = 9134
+END_FRAME   = 9260
 # ===============================================
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -135,8 +136,18 @@ def normalize_wave(wave, global_peak):
     return wave / denom
 
 
-def fade_alpha(progress, edge_frac, gamma):
-    """progress: 0=顶/底边(全透明) → 1=波线(不透明)"""
+def fade_alpha_from_top(progress, solid_frac, gamma):
+    """progress: 0=波线(全透明) → 1=顶边(不透明)
+    solid_frac=0.9 → 从上往下 90% 纯实，最靠近波线的 10% 渐隐"""
+    progress = np.clip(progress, 0.0, 1.0)
+    fade_end = 1.0 - solid_frac          # 渐隐区上界（progress 低于此开始.fade）
+    solid = progress >= fade_end
+    u = np.clip(progress / max(fade_end, 1e-9), 0.0, 1.0)
+    return np.where(solid, 1.0, u ** gamma)
+
+
+def fade_alpha_from_bottom(progress, edge_frac, gamma):
+    """progress: 0=底边(全透明) → 1=波线(不透明)"""
     progress = np.clip(progress, 0.0, 1.0)
     fade_start = max(1.0 - edge_frac, 0.0)
     if fade_start < 1e-9:
@@ -144,17 +155,6 @@ def fade_alpha(progress, edge_frac, gamma):
     outer = progress <= fade_start
     u = np.clip(progress / fade_start, 0.0, 1.0)
     return np.where(outer, u ** gamma, 1.0)
-
-
-def fill_color_for_wave_y(wave_y, height):
-    """波线未进顶区 → 纯 FILL_COLOR；冲进顶区后按深入程度混 FILL_COLOR_TOP"""
-    zone_y = height * GRAD_ZONE_FRAC
-    a = np.array(FILL_COLOR, dtype=np.float64)
-    b = np.array(FILL_COLOR_TOP, dtype=np.float64)
-    # penetration: 0=刚触碰顶区边界，1=冲到画布最顶
-    penetration = np.clip((zone_y - wave_y) / max(zone_y, 1.0), 0.0, 1.0)
-    u = (penetration ** GRAD_SHARPNESS) * GRAD_AMOUNT
-    return ((1.0 - u)[..., None] * a + u[..., None] * b).astype(np.uint8)
 
 
 def draw_frame(wave, drive_v, width, height, vtrace, line_px, mode, floor, line_boost, global_peak):
@@ -181,15 +181,15 @@ def draw_frame(wave, drive_v, width, height, vtrace, line_px, mode, floor, line_
     sky_mask = y_grid < wave_y
 
     below_len = np.maximum((height - 1) - wave_y, 1.0)
-    sky_prog = y_grid / wave_y
+    sky_prog_from_top = 1.0 - y_grid / wave_y
     fill_prog = ((height - 1) - y_grid) / below_len
-    sky_alpha = fade_alpha(sky_prog, FADE_EDGE_FRAC_UP, FADE_GAMMA_UP)
-    fill_alpha = fade_alpha(fill_prog, FADE_EDGE_FRAC_DOWN, FADE_GAMMA_DOWN)
+    sky_alpha = fade_alpha_from_top(sky_prog_from_top, FADE_EDGE_FRAC_UP, FADE_GAMMA_UP)
+    fill_alpha = fade_alpha_from_bottom(fill_prog, FADE_EDGE_FRAC_DOWN, FADE_GAMMA_DOWN)
     alpha = np.where(sky_mask, sky_alpha, fill_alpha)
 
     sky = np.array(SKY_COLOR, dtype=np.uint8)
-    col_rgb = fill_color_for_wave_y(wave_y[0], height)[None, :, :]
-    rgb = np.where(sky_mask[..., None], sky, col_rgb)
+    fill = np.array(FILL_COLOR, dtype=np.uint8)
+    rgb = np.where(sky_mask[..., None], sky, fill)
 
     frame = np.zeros((height, width, 4), dtype=np.uint8)
     frame[:, :, :3] = rgb
@@ -199,11 +199,8 @@ def draw_frame(wave, drive_v, width, height, vtrace, line_px, mode, floor, line_
     draw = ImageDraw.Draw(img)
     xs = np.arange(width, dtype=np.float64)
     pts = list(zip(xs.tolist(), ys.tolist()))
-    col_line = fill_color_for_wave_y(ys, height)
     if len(pts) >= 2:
-        for i in range(len(pts) - 1):
-            c = tuple(col_line[i].tolist())
-            draw.line([pts[i], pts[i + 1]], fill=(*c, 255), width=thick)
+        draw.line(pts, fill=(*LINE_COLOR, 255), width=thick)
 
     return np.asarray(img, dtype=np.uint8)
 
