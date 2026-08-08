@@ -43,6 +43,7 @@ flowchart LR
     E --> F[export_from_ae.jsx]
     F --> G[tang_drive_merged.csv]
     G --> H1[oscilloscope.py]
+    G --> H1b[oscilloscope-high.py]
     G --> H2[oscilloscope-video.py]
     G --> H3[drive-to-frames.py]
     G --> H4[debug-curve-video.py]
@@ -74,6 +75,7 @@ pip install numpy pillow soundfile librosa scipy matplotlib
 |------|--------|--------|
 | `tang_drive.py` | numpy, librosa, scipy, matplotlib | 否 |
 | `oscilloscope.py` | numpy, pillow, soundfile | 仅 `mov_alpha` |
+| `oscilloscope-high.py` | numpy, pillow, soundfile | 仅 `mov_alpha` |
 | `oscilloscope-video.py` | numpy, pillow, soundfile | 是 |
 | `blend-oscilloscope-bg.py` | pillow | 否 |
 | `debug-curve-video.py` | numpy | 是 |
@@ -110,7 +112,7 @@ valueInAI/
 
 | 类别 | 规则示例 |
 |------|----------|
-| 输出目录 | `music-data/oscilloscope_png/`、`oscilloscope_composited/`、`image-edit/output/`、`aioutput/`、`image-blaster/worlds/*/output/` |
+| 输出目录 | `music-data/oscilloscope_png/`、`oscilloscope_composited/`、`oscilloscope_peak/`、`oscilloscope_png_test/`、`image-edit/output/`、`aioutput/`、`aioutput2/`、`aioutput3-peaks/`、`image-blaster/worlds/*/output/` |
 | 本地工程与素材目录 | `photo/`、`model/`、`pr/`、`AIexpanding/` |
 | 大媒体 | `*.wav`、`*.mp4`、`*.psd`、`*.flac`、`*.mov` 等 |
 | 3D / 剪辑工程 | `*.blend`、`*.aep`、`*.prproj`、`*.obj`、`*.fbx`、`*.spz` 等 |
@@ -174,6 +176,28 @@ python3 debug-curve-video.py
 
 ```bash
 python3 oscilloscope.py
+```
+
+### `oscilloscope-high.py` — 透明示波器（顶边纯实天空）
+
+与 `oscilloscope.py` **共用 drive / 波形算法**，天空 Alpha 逻辑不同，适合与固定背景合成时顶边保持纯实天空色。
+
+| 区域 | 颜色 | Alpha |
+|------|------|--------|
+| 波线上方 | `(200,231,245)` | **顶边纯实** → 仅靠近波线的一小段渐隐到透明 |
+| 波线下方 | `(170,201,185)` | 波线处不透明 → 底部全透明（可调） |
+| 波线 | `(170,201,185)` | 始终不透明 |
+
+天空专用参数（与 `oscilloscope.py` 相反）：
+
+| 参数 | 参考值 | 含义 |
+|------|--------|------|
+| `FADE_EDGE_FRAC_UP` | `0.9` | 天空区内**从上往下纯实的比例**（0.9 = 90% 纯实，10% 渐隐） |
+| `FADE_GAMMA_UP` | `1.0` | 渐隐区曲线；`1.0` = 均匀线性 |
+
+```bash
+python3 oscilloscope-high.py
+# 默认输出 → music-data/oscilloscope_peak/png/...
 ```
 
 ### `oscilloscope-video.py` — 纯色示波器 MP4
@@ -312,7 +336,7 @@ node edit-image.mjs --image ../photo/window2.jpg --prompt "把天空换成黄昏
 | `VTRACE` | 0.8 | 波形最大振幅 |
 | `WINDOW_MS` | 7 | 每帧横轴取的音频窗口（ms），越小线越密 |
 
-透明渐隐（仅 `oscilloscope.py`）：
+透明渐隐（`oscilloscope.py`，波线处实 → 顶/底透明）：
 
 | 参数 | 参考值 | 含义 |
 |------|--------|------|
@@ -320,6 +344,8 @@ node edit-image.mjs --image ../photo/window2.jpg --prompt "把天空换成黄昏
 | `FADE_GAMMA_UP` | 1.2 | 上方渐变曲线幂次 |
 | `FADE_EDGE_FRAC_DOWN` | 0.11 | 下方从底边向内参与渐变的比例 |
 | `FADE_GAMMA_DOWN` | 4.0 | 下方渐变曲线幂次 |
+
+顶边纯实天空见 `oscilloscope-high.py` 的 `FADE_EDGE_FRAC_UP`（含义不同，勿混用）。
 
 drive 曲线与振幅详见上文「示波器 drive 曲线」表。
 
@@ -341,7 +367,10 @@ python3 debug-curve-video.py
 # 3b. 生成示波器预览视频
 python3 oscilloscope-video.py
 
-# 3c. 或：透明 PNG → 叠背景
+# 3c. 或：透明 PNG（顶边纯实天空变体）
+python3 oscilloscope-high.py
+
+# 3d. 或：透明 PNG → 叠背景
 python3 oscilloscope.py
 python3 blend-oscilloscope-bg.py
 
@@ -376,6 +405,7 @@ cd ../image-edit && python3 drive-to-frames.py
 - `model/` — Blender / FBX 模型与贴图
 - `pr/` — Premiere 剪辑工程与预览缓存
 - `AIexpanding/` — ComfyUI 批量实验图
+- `aioutput2/`、`aioutput3-peaks/` — ComfyUI / 峰值段批量出图（体积极大，勿提交）
 
 `image-blaster/` 的脚本与源码在 Git 中；其 `worlds/*/output/` 与世界资源生成物在本地。
 
